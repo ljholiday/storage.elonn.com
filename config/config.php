@@ -26,6 +26,7 @@ return [
         'paint.elonn' => storage_string_config('ELONN_PAINT_STORAGE_TOKEN'),
         'messages.elonn' => storage_string_config('ELONN_MESSAGES_STORAGE_TOKEN'),
         'admin.elonn' => storage_string_config('ELONN_ADMIN_STORAGE_TOKEN'),
+        'demo.elonn' => storage_string_config('ELONN_DEMO_STORAGE_TOKEN'),
     ],
 ];
 
