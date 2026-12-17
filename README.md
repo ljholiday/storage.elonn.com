@@ -27,11 +27,18 @@ Do not edit an applied migration. Add a new one instead.
 - `GET /health`
 - `GET /ready`
 - `GET /`
+- `GET /administrative-interface`
+- `GET /metrics`
 - `POST /resources`
+- `GET /resources`
 - `GET /resources/{id}/metadata`
 - `GET /resources/{id}/content`
 - `PUT /resources/{id}`
 - `DELETE /resources/{id}`
 - `POST /storage/call`
 
-Resource operations require first-party service authentication.
+Resource operations require first-party service authentication. `demo.elonn` (`demo.elonn.local`/
+`.com`) is one such caller: it publishes narration audio as `audio/wav` Resources via
+`POST /resources` and fetches them back at request time via `GET /resources/{id}/content`
+(`demo.elonn.local` README, "Narration audio") -- never a filesystem or deployment dependency
+between the two Services.
