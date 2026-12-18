@@ -33,13 +33,9 @@ final class ResourceStore
         }
 
         $sha256 = hash('sha256', $bytes);
-        $id = $this->newResourceId($sha256);
-        $existing = $this->findAnyRow($id);
-        if ($existing !== null && $existing['status'] === 'active') {
-            // Identical content already has this address; the address is the content, so no new
-            // Resource is created.
-            return $this->canonical($existing);
-        }
+        do {
+            $id = $this->newResourceId();
+        } while ($this->findAnyRow($id) !== null);
 
         $storageKey = $this->storageKey($id);
         $path = $this->absolutePath($storageKey);
@@ -62,45 +58,19 @@ final class ResourceStore
             'replaces_resource_id' => $replaces,
             'storage_key' => $storageKey,
             'status' => 'active',
-            'created_at' => $existing !== null ? (string) $existing['created_at'] : $now,
+            'created_at' => $now,
             'modified_at' => $now,
             'deleted_at' => null,
         ];
 
         try {
-            if ($existing !== null) {
-                // Same content was previously deleted (unreferenced) and is now being stored again.
-                // The address is permanent identity for that content, so it's revived in place
-                // rather than colliding on a duplicate id. created_at/sha256 are left untouched -
-                // they describe the content, which hasn't changed.
-                $stmt = $this->pdo->prepare(
-                    'UPDATE storage_resources
-                     SET media_type = :media_type, byte_length = :byte_length, owner = :owner,
-                         created_by_service = :created_by_service, replaces_resource_id = :replaces_resource_id,
-                         storage_key = :storage_key, status = :status, modified_at = :modified_at, deleted_at = :deleted_at
-                     WHERE id = :id'
-                );
-                $stmt->execute([
-                    'media_type' => $metadata['media_type'],
-                    'byte_length' => $metadata['byte_length'],
-                    'owner' => $metadata['owner'],
-                    'created_by_service' => $metadata['created_by_service'],
-                    'replaces_resource_id' => $metadata['replaces_resource_id'],
-                    'storage_key' => $metadata['storage_key'],
-                    'status' => $metadata['status'],
-                    'modified_at' => $metadata['modified_at'],
-                    'deleted_at' => $metadata['deleted_at'],
-                    'id' => $metadata['id'],
-                ]);
-            } else {
-                $stmt = $this->pdo->prepare(
-                    'INSERT INTO storage_resources
-                        (id, media_type, byte_length, sha256, owner, created_by_service, replaces_resource_id, storage_key, status, created_at, modified_at, deleted_at)
-                     VALUES
-                        (:id, :media_type, :byte_length, :sha256, :owner, :created_by_service, :replaces_resource_id, :storage_key, :status, :created_at, :modified_at, :deleted_at)'
-                );
-                $stmt->execute($metadata);
-            }
+            $stmt = $this->pdo->prepare(
+                'INSERT INTO storage_resources
+                    (id, media_type, byte_length, sha256, owner, created_by_service, replaces_resource_id, storage_key, status, created_at, modified_at, deleted_at)
+                 VALUES
+                    (:id, :media_type, :byte_length, :sha256, :owner, :created_by_service, :replaces_resource_id, :storage_key, :status, :created_at, :modified_at, :deleted_at)'
+            );
+            $stmt->execute($metadata);
         } catch (\Throwable $throwable) {
             @unlink($path);
             throw $throwable;
@@ -276,9 +246,9 @@ final class ResourceStore
         return $service;
     }
 
-    private function newResourceId(string $sha256): string
+    private function newResourceId(): string
     {
-        return 'storage.elonn:sha256:' . $sha256;
+        return 'resource:' . bin2hex(random_bytes(16));
     }
 
     private function validResourceId(string $id): bool

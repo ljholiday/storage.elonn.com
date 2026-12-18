@@ -22,17 +22,17 @@ final class StorageResourceTest
         $this->testCreateReadMetadataAndContent();
         $this->testReplaceCreatesNewResource();
         $this->testDeleteRemovesActiveContent();
-        $this->testCreateAssignsContentDerivedAddress();
-        $this->testDuplicateContentDedups();
-        $this->testOldFormatIdsStillResolve();
-        $this->testReuploadAfterDeleteRevivesSameAddress();
+        $this->testCreateAssignsIndependentId();
+        $this->testDuplicateContentKeepsIndependentOwners();
+        $this->testExistingHashIdStillResolves();
+        $this->testReuploadAfterDeleteCreatesNewId();
         $this->testListByOwner();
         $this->report();
     }
 
-    private function testCreateAssignsContentDerivedAddress(): void
+    private function testCreateAssignsIndependentId(): void
     {
-        echo "Testing Resource id is derived from content... ";
+        echo "Testing Resource id is independent of content... ";
         [$store, $cleanup] = $this->store();
         if ($store === null) {
             $this->skip('Storage database is not configured for integration tests.');
@@ -40,23 +40,24 @@ final class StorageResourceTest
         }
 
         try {
-            $resource = $store->create('text/plain', 'addressed-by-content', 'member:1', 'storage.test');
-            $expected = 'storage.elonn:sha256:' . hash('sha256', 'addressed-by-content');
+            $resource = $store->create('text/plain', 'identity-is-independent', 'member:1', 'storage.test');
 
-            if ($resource['id'] === $expected) {
-                $this->pass('Resource id matched storage.elonn:sha256:<hash of bytes>.');
+            if (preg_match('/^resource:[a-f0-9]{32}$/', $resource['id']) === 1
+                && $resource['sha256'] === hash('sha256', 'identity-is-independent')
+            ) {
+                $this->pass('Resource id is random; SHA-256 remains separate integrity metadata.');
                 return;
             }
 
-            $this->fail('Resource id was not derived from content: ' . $resource['id']);
+            $this->fail('Resource id or integrity metadata did not match the contract.');
         } finally {
             $cleanup();
         }
     }
 
-    private function testDuplicateContentDedups(): void
+    private function testDuplicateContentKeepsIndependentOwners(): void
     {
-        echo "Testing identical content dedups to one Resource... ";
+        echo "Testing identical content keeps independent Resource identities and owners... ";
         [$store, $cleanup] = $this->store();
         if ($store === null) {
             $this->skip('Storage database is not configured for integration tests.');
@@ -70,20 +71,25 @@ final class StorageResourceTest
                 ->query("SELECT COUNT(*) FROM storage_resources WHERE created_by_service = 'storage.test' AND sha256 = '" . hash('sha256', 'same-bytes-twice') . "'")
                 ->fetchColumn();
 
-            if ($first['id'] === $second['id'] && $count === 1) {
-                $this->pass('Uploading identical bytes twice returned the same address and one row.');
+            if ($first['id'] !== $second['id']
+                && $first['sha256'] === $second['sha256']
+                && $first['owner'] === 'member:2'
+                && $second['owner'] === 'member:3'
+                && $count === 2
+            ) {
+                $this->pass('Identical bytes produced two Resources with separate owners.');
                 return;
             }
 
-            $this->fail('Duplicate content did not dedup: ids ' . $first['id'] . ' / ' . $second['id'] . ", rows {$count}.");
+            $this->fail('Identical bytes shared identity or ownership.');
         } finally {
             $cleanup();
         }
     }
 
-    private function testOldFormatIdsStillResolve(): void
+    private function testExistingHashIdStillResolves(): void
     {
-        echo "Testing pre-existing resource:<hex> ids still resolve... ";
+        echo "Testing existing hash-derived ids still resolve during migration... ";
         [$store, $cleanup] = $this->store();
         if ($store === null) {
             $this->skip('Storage database is not configured for integration tests.');
@@ -91,26 +97,26 @@ final class StorageResourceTest
         }
 
         try {
-            $legacyId = 'resource:' . bin2hex(random_bytes(16));
+            $legacyId = 'storage.elonn:sha256:' . hash('sha256', 'legacy-bytes');
             $this->insertLegacyRow($store, $legacyId, 'legacy-bytes');
 
             $metadata = $store->metadata($legacyId);
             $content = $store->content($legacyId);
 
             if ($metadata !== null && $content !== null && $content['bytes'] === 'legacy-bytes') {
-                $this->pass('Legacy resource:<hex> id resolved metadata and content unchanged.');
+                $this->pass('Existing hash-derived id resolved metadata and content unchanged.');
                 return;
             }
 
-            $this->fail('Legacy-format Resource id failed to resolve after the addressing change.');
+            $this->fail('Existing Resource id failed to resolve after the identity correction.');
         } finally {
             $cleanup();
         }
     }
 
-    private function testReuploadAfterDeleteRevivesSameAddress(): void
+    private function testReuploadAfterDeleteCreatesNewId(): void
     {
-        echo "Testing re-upload of deleted content revives the same address... ";
+        echo "Testing re-upload after delete creates a new Resource identity... ";
         [$store, $cleanup] = $this->store();
         if ($store === null) {
             $this->skip('Storage database is not configured for integration tests.');
@@ -126,15 +132,20 @@ final class StorageResourceTest
                 return;
             }
 
-            $revived = $store->create('text/plain', 'revive-me', 'member:4', 'storage.test');
-            $content = $store->content($revived['id']);
+            $newResource = $store->create('text/plain', 'revive-me', 'member:4', 'storage.test');
+            $content = $store->content($newResource['id']);
 
-            if ($revived['id'] === $resource['id'] && $content !== null && $content['bytes'] === 'revive-me') {
-                $this->pass('Re-uploading previously deleted content revived the same address.');
+            if ($newResource['id'] !== $resource['id']
+                && $newResource['sha256'] === $resource['sha256']
+                && $content !== null
+                && $content['bytes'] === 'revive-me'
+                && $store->metadata($resource['id']) === null
+            ) {
+                $this->pass('Re-uploading identical bytes created a new Resource.');
                 return;
             }
 
-            $this->fail('Re-upload after delete did not revive the same address correctly.');
+            $this->fail('Re-upload reused a deleted Resource identity or lost its bytes.');
         } finally {
             $cleanup();
         }
@@ -177,7 +188,7 @@ final class StorageResourceTest
     private function insertLegacyRow(ResourceStore $store, string $id, string $bytes): void
     {
         $pdo = $this->pdo($store);
-        $key = substr($id, strlen('resource:'));
+        $key = substr($id, strrpos($id, ':') + 1);
         $storageKey = substr($key, 0, 2) . '/' . $key . '/original';
         $root = $this->rootFor($store);
         $path = rtrim($root, '/') . '/' . $storageKey;
@@ -265,10 +276,13 @@ final class StorageResourceTest
         try {
             $original = $store->create('text/plain', 'first', 'member:7', 'storage.test');
             $replacement = $store->replace($original['id'], 'text/plain', 'second', 'member:7', 'storage.test');
+            $sameBytesReplacement = $store->replace($original['id'], 'text/plain', 'first', 'member:7', 'storage.test');
             $originalContent = $store->content($original['id']);
             $replacementContent = $store->content($replacement['id']);
 
             if ($original['id'] !== $replacement['id']
+                && $original['id'] !== $sameBytesReplacement['id']
+                && $sameBytesReplacement['replaces'] === $original['id']
                 && $replacement['replaces'] === $original['id']
                 && $originalContent !== null
                 && $replacementContent !== null
