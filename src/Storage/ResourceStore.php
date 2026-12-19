@@ -34,7 +34,7 @@ final class ResourceStore
 
         $sha256 = hash('sha256', $bytes);
         do {
-            $id = $this->newResourceId();
+            $id = ResourceIdentity::generate();
         } while ($this->findAnyRow($id) !== null);
 
         $storageKey = $this->storageKey($id);
@@ -244,11 +244,6 @@ final class ResourceStore
         }
 
         return $service;
-    }
-
-    private function newResourceId(): string
-    {
-        return 'resource:' . bin2hex(random_bytes(16));
     }
 
     private function validResourceId(string $id): bool
