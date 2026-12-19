@@ -395,7 +395,7 @@ final class StorageResourceTest
                     $pdo->exec($migration);
                 }
             }
-            $pdo->exec("DELETE FROM storage_resources WHERE created_by_service = 'storage.test'");
+            $pdo->beginTransaction();
         } catch (Throwable) {
             $this->removeDirectory($root);
             return [null, static function (): void {
@@ -405,7 +405,7 @@ final class StorageResourceTest
         return [
             new ResourceStore($pdo, $root),
             function () use ($root, $pdo): void {
-                $pdo->exec("DELETE FROM storage_resources WHERE created_by_service = 'storage.test'");
+                $pdo->rollBack();
                 $this->removeDirectory($root);
             },
         ];
