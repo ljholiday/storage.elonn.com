@@ -24,6 +24,7 @@ final class StorageResourceTest
         $this->testDeleteRemovesActiveContent();
         $this->testCreateAssignsIndependentId();
         $this->testDuplicateContentKeepsIndependentOwners();
+        $this->testIdenticalContentAcrossServicesRemainsIndependent();
         $this->testExistingHashIdStillResolves();
         $this->testReuploadAfterDeleteCreatesNewId();
         $this->testListByOwner();
@@ -67,17 +68,22 @@ final class StorageResourceTest
         try {
             $first = $store->create('text/plain', 'same-bytes-twice', 'member:2', 'storage.test');
             $second = $store->create('text/plain', 'same-bytes-twice', 'member:3', 'storage.test');
+            $third = $store->create('text/plain', 'same-bytes-twice', 'member:2', 'storage.test');
             $count = (int) $this->pdo($store)
                 ->query("SELECT COUNT(*) FROM storage_resources WHERE created_by_service = 'storage.test' AND sha256 = '" . hash('sha256', 'same-bytes-twice') . "'")
                 ->fetchColumn();
 
             if ($first['id'] !== $second['id']
+                && $first['id'] !== $third['id']
+                && $second['id'] !== $third['id']
                 && $first['sha256'] === $second['sha256']
+                && $first['sha256'] === $third['sha256']
                 && $first['owner'] === 'member:2'
                 && $second['owner'] === 'member:3'
-                && $count === 2
+                && $third['owner'] === 'member:2'
+                && $count === 3
             ) {
-                $this->pass('Identical bytes produced two Resources with separate owners.');
+                $this->pass('Identical bytes produced distinct Resources for the same and different owners.');
                 return;
             }
 
@@ -109,6 +115,44 @@ final class StorageResourceTest
             }
 
             $this->fail('Existing Resource id failed to resolve after the identity correction.');
+        } finally {
+            $cleanup();
+        }
+    }
+
+    private function testIdenticalContentAcrossServicesRemainsIndependent(): void
+    {
+        echo "Testing identical uploads across Services remain independent after deletion... ";
+        [$store, $cleanup] = $this->store();
+        if ($store === null) {
+            $this->skip('Storage database is not configured for integration tests.');
+            return;
+        }
+
+        try {
+            $first = $store->create('text/plain', 'shared-bytes-across-services', 'member:5', 'paint.elonn');
+            $second = $store->create('text/plain', 'shared-bytes-across-services', 'member:5', 'messages.elonn');
+            $stmt = $this->pdo($store)->prepare('SELECT created_by_service FROM storage_resources WHERE id = :id');
+            $stmt->execute(['id' => $first['id']]);
+            $firstService = $stmt->fetchColumn();
+            $stmt->execute(['id' => $second['id']]);
+            $secondService = $stmt->fetchColumn();
+            $deleted = $store->delete($first['id']);
+            $remaining = $store->content($second['id']);
+
+            if ($first['id'] !== $second['id']
+                && $firstService === 'paint.elonn'
+                && $secondService === 'messages.elonn'
+                && $deleted
+                && $store->metadata($first['id']) === null
+                && $remaining !== null
+                && $remaining['bytes'] === 'shared-bytes-across-services'
+            ) {
+                $this->pass('Distinct Services retained separate Resources and deleting one preserved the other.');
+                return;
+            }
+
+            $this->fail('Identical Service uploads shared identity, provenance, or deletion lifecycle.');
         } finally {
             $cleanup();
         }
