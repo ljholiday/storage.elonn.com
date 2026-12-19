@@ -25,7 +25,7 @@ final class StorageResourceTest
         $this->testCreateAssignsIndependentId();
         $this->testDuplicateContentKeepsIndependentOwners();
         $this->testIdenticalContentAcrossServicesRemainsIndependent();
-        $this->testExistingHashIdStillResolves();
+        $this->testLegacyHashIdIsRejected();
         $this->testReuploadAfterDeleteCreatesNewId();
         $this->testListByOwner();
         $this->report();
@@ -93,9 +93,9 @@ final class StorageResourceTest
         }
     }
 
-    private function testExistingHashIdStillResolves(): void
+    private function testLegacyHashIdIsRejected(): void
     {
-        echo "Testing existing hash-derived ids still resolve during migration... ";
+        echo "Testing legacy hash-derived IDs are rejected... ";
         [$store, $cleanup] = $this->store();
         if ($store === null) {
             $this->skip('Storage database is not configured for integration tests.');
@@ -109,12 +109,12 @@ final class StorageResourceTest
             $metadata = $store->metadata($legacyId);
             $content = $store->content($legacyId);
 
-            if ($metadata !== null && $content !== null && $content['bytes'] === 'legacy-bytes') {
-                $this->pass('Existing hash-derived id resolved metadata and content unchanged.');
+            if ($metadata === null && $content === null) {
+                $this->pass('Legacy ID cannot retrieve metadata or content.');
                 return;
             }
 
-            $this->fail('Existing Resource id failed to resolve after the identity correction.');
+            $this->fail('A legacy ID was accepted after migration.');
         } finally {
             $cleanup();
         }
