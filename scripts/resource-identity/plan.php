@@ -30,10 +30,15 @@ function verifyBytes(string $bytes, array $resource): void {
 function encode(mixed $data): string {
     return json_encode($data, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 }
-$config = config('storage');
+$production = ($argv[1] ?? '') === '--production-read-only';
+$suffix = $production ? 'com' : 'local';
+$prefix = $production ? 'ljholida_elonn_' : 'elonn_';
+$config = config('storage', $suffix);
 $root = $config['storage']['resource_path'];
-$db = ['storage' => developmentDatabase($config)];
-foreach (['api','messages','paint','world'] as $service) $db[$service] = developmentDatabase(config($service));
+$db = ['storage' => migrationDatabase($config, $prefix)];
+foreach (['api','messages','paint','world'] as $service) {
+    $db[$service] = migrationDatabase(config($service, $suffix), $prefix);
+}
 $rows = array_column($db['storage']->query('SELECT * FROM storage_resources ORDER BY id')->fetchAll(), null, 'id');
 $usedIds = array_fill_keys(array_keys($rows), true);
 $newId = static function () use (&$usedIds): string {
@@ -41,7 +46,7 @@ $newId = static function () use (&$usedIds): string {
     $usedIds[$id] = true;
     return $id;
 };
-$plan = ['scope' => 'development', 'legacy' => [], 'changes' => [], 'splits' => [], 'files' => [], 'exceptions' => [], 'find_snapshots' => [], 'provenance_notes' => []];
+$plan = ['scope' => $production ? 'production' : 'development', 'legacy' => [], 'changes' => [], 'splits' => [], 'files' => [], 'exceptions' => [], 'find_snapshots' => [], 'provenance_notes' => [], 'api_archive' => []];
 $addChange = static function (string $service, string $table, ?array $before, ?array $after) use (&$plan): void {
     if ($before !== $after) $plan['changes'][] = compact('service','table','before','after');
 };
@@ -74,8 +79,26 @@ foreach ($rows as $id => $before) {
     }
     $addChange('storage', 'storage_resources', $before, $after);
 }
-$legacyApi = (int)$db['api']->query("SELECT COUNT(*) FROM identity_object_references WHERE address LIKE 'storage.elonn:sha256:%'")->fetchColumn();
-if ($legacyApi !== 0) $plan['exceptions'][] = ['legacy_api_references'=>$legacyApi];
+$legacyApi = $db['api']->query("SELECT * FROM identity_object_references WHERE address LIKE 'storage.elonn:sha256:%' ORDER BY id")->fetchAll();
+$currentMessages = $db['messages']->prepare('SELECT id, thread_id, created_at, updated_at FROM message_thread_messages WHERE address = ? ORDER BY id');
+$currentReferences = $db['api']->prepare("SELECT * FROM identity_object_references WHERE user_id = ? AND address = ? AND archive = 'messages.elonn'");
+foreach ($legacyApi as $legacyRow) {
+    $currentMessages->execute([$legacyRow['address']]);
+    $messages = $currentMessages->fetchAll();
+    $replacementReferences = [];
+    foreach ($messages as $message) {
+        $currentReferences->execute([$legacyRow['user_id'], 'message:' . $message['id']]);
+        if ($reference = $currentReferences->fetch()) {
+            $replacementReferences[] = $reference;
+        }
+    }
+    if ($legacyRow['archive'] !== 'storage.elonn' || $legacyRow['created_by_service'] !== 'messages.elonn'
+        || $messages === [] || count($replacementReferences) !== count($messages)) {
+        $plan['exceptions'][] = ['legacy_api_reference' => $legacyRow['id'], 'reason' => 'Current Message access does not establish archival'];
+        continue;
+    }
+    $plan['api_archive'][] = ['original' => $legacyRow, 'messages' => $messages, 'current_references' => $replacementReferences];
+}
 $staged = static function (array $before, string $id, ?string $recovered = null) use ($root, &$plan): array {
     $after = $before;
     $after['id'] = $id;
@@ -114,7 +137,24 @@ foreach ($db['messages']->query('SELECT * FROM message_thread_messages ORDER BY 
     $addChange('messages', 'message_thread_messages', $before, $after);
 }
 $paintMappings = [];
+$paintDocumentsAfter = [];
 $currentPaint = $db['paint']->query('SELECT * FROM paint_documents ORDER BY id')->fetchAll();
+$paintContexts = [];
+foreach ($currentPaint as $document) {
+    if ($document['deleted_at'] !== null) {
+        continue;
+    }
+    foreach (['source_resource_id', 'preview_resource_id', 'graphics_resource_id'] as $field) {
+        if (legacyStorage($document[$field])) {
+            $paintContexts[$document[$field]][] = [
+                'document' => $document['id'],
+                'field' => $field,
+                'owner' => $document['owner'],
+                'created_at' => $document['created_at'],
+            ];
+        }
+    }
+}
 foreach ($currentPaint as $before) {
     $after = $before;
     foreach (['source_resource_id','preview_resource_id','graphics_resource_id'] as $field) {
@@ -146,6 +186,32 @@ foreach ($currentPaint as $before) {
             $addChange('storage', 'storage_resources', null, $replacement);
             $plan['splits'][] = ['old' => $old, 'new' => $replacement['id'], 'paint' => $before['id'], 'field' => $field,
                 'owner' => $replacement['owner'], 'reason' => 'Independent document creation, exact reproduced bytes'];
+        } elseif ($resource['status'] === 'active' && $before['deleted_at'] === null
+            && count($paintContexts[$old] ?? []) > 1) {
+            $contexts = $paintContexts[$old];
+            $owners = array_unique(array_column($contexts, 'owner'));
+            if ($owners !== [$resource['owner']] || $resource['replaces_resource_id'] !== null) {
+                $plan['exceptions'][] = ['paint' => $before['id'], 'field' => $field,
+                    'reason' => 'Shared active Resource has distinct ownership or an unresolved replacement predecessor'];
+                continue;
+            }
+            $originalContexts = array_values(array_filter($contexts,
+                static fn (array $context): bool => $context['created_at'] === $resource['created_at']));
+            $identifiesOriginal = count($originalContexts) === 1 && $originalContexts[0]['document'] === $before['id']
+                && $originalContexts[0]['field'] === $field;
+            if ($identifiesOriginal) {
+                $after[$field] = $mapping[$old];
+            } else {
+                // Preserve the original catalogued row when its creation cannot be tied to a
+                // particular document. Each independently saved document receives its own ID.
+                $replacement = $staged($resource, $newId());
+                $replacement['created_at'] = $before['created_at'];
+                $replacement['modified_at'] = $before['modified_at'];
+                $after[$field] = $replacement['id'];
+                $addChange('storage', 'storage_resources', null, $replacement);
+                $plan['splits'][] = ['old' => $old, 'new' => $replacement['id'], 'paint' => $before['id'], 'field' => $field,
+                    'owner' => $replacement['owner'], 'reason' => 'Independent active Paint document with matching ownership and provenance'];
+            }
         } else {
             if ($resource['owner'] !== $before['owner']) {
                 $plan['provenance_notes'][] = ['paint' => $before['id'], 'field' => $field, 'resource' => $old,
@@ -156,6 +222,7 @@ foreach ($currentPaint as $before) {
         }
         $paintMappings[$before['id']][$field][$old] = $after[$field];
     }
+    $paintDocumentsAfter[$before['id']] = $after;
     $addChange('paint', 'paint_documents', $before, $after);
 }
 foreach ($db['paint']->query('SELECT * FROM paint_document_search_index ORDER BY document_id') as $before) {
@@ -164,14 +231,25 @@ foreach ($db['paint']->query('SELECT * FROM paint_document_search_index ORDER BY
         $old = $before[$field];
         if (!legacyStorage($old)) continue;
         if (!isset($paintMappings[$before['document_id']][$field][$old])) {
-            $plan['exceptions'][] = ['paint_index' => $before['document_id'], 'field' => $field, 'reason' => 'Index does not match the document Resource'];
+            $document = $paintDocumentsAfter[$before['document_id']] ?? null;
+            $target = $document[$field] ?? null;
+            if ($document === null || $document['owner'] !== $before['owner']
+                || !is_string($target) || !preg_match('/^resource:[0-9a-f]{32}$/D', $target)) {
+                $plan['exceptions'][] = ['paint_index' => $before['document_id'], 'field' => $field, 'reason' => 'Derived index has no same-owner authoritative Resource'];
+                continue;
+            }
+            // Paint searches return d.*, and indexDocument() copies these pointers
+            // from the document. Preserve the original index entry in the manifest.
+            $after[$field] = $target;
+            $plan['provenance_notes'][] = ['kind' => 'paint_index_pointer_resynchronized',
+                'paint_index' => $before['document_id'], 'field' => $field, 'old' => $old, 'new' => $target];
             continue;
         }
         $after[$field] = $paintMappings[$before['document_id']][$field][$old];
     }
     $addChange('paint', 'paint_document_search_index', $before, $after);
 }
-$demoFile = CHECKOUTS . '/demo.elonn.local/storage/narration-audio-ledger.json';
+$demoFile = CHECKOUTS . "/demo.elonn.$suffix/storage/narration-audio-ledger.json";
 $demoBefore = file_get_contents($demoFile);
 $demo = json_decode($demoBefore, false, 512, JSON_THROW_ON_ERROR);
 $countDemo = 0;
@@ -213,4 +291,22 @@ foreach (['world_member_state', 'world_member_threads'] as $table) {
         $addChange('world', $table, $before, $after);
     }
 }
-echo encode($plan) . PHP_EOL;
+if ($production) {
+    $tables = array_count_values(array_column($plan['changes'], 'table'));
+    $kinds = array_count_values(array_column($plan['splits'], 'reason'));
+    echo encode([
+        'scope' => $plan['scope'],
+        'legacy_storage_ids' => count($plan['legacy']),
+        'changed_rows_by_table' => $tables,
+        'independent_creations' => $kinds,
+        'verified_storage_files' => count($plan['files']),
+        'demo_beats' => $countDemo,
+        'find_ids' => array_sum(array_map(static fn (array $snapshot): int => count($snapshot['ids']), $plan['find_snapshots'])),
+        'confirmed_api_archives' => count($plan['api_archive']),
+        'derived_paint_index_fields_corrected' => count(array_filter($plan['provenance_notes'],
+            static fn (array $note): bool => ($note['kind'] ?? '') === 'paint_index_pointer_resynchronized')),
+        'exceptions' => $plan['exceptions'],
+    ]) . PHP_EOL;
+} else {
+    echo encode($plan) . PHP_EOL;
+}
