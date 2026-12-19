@@ -1,0 +1,20 @@
+{
+  "service": {
+    "id": "storage.elonn",
+    "name": "Storage",
+    "domain": "resources",
+    "description": "Stores independently identified Resource contents and provides metadata and byte transfer."
+  },
+  "capabilities": [
+    {
+      "id": "resource_byte_transfer",
+      "description": "Stream contents on an authenticated request from Conductor."
+    }
+  ],
+  "contract": {
+    "json": "https://storage.elonn.com/storage.json",
+    "markdown": "https://storage.elonn.com/storage.md",
+    "revision": 1
+  },
+  "published": "2026-12-19T00:00:00Z"
+}

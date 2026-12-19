@@ -8,6 +8,8 @@ use App\Http\Request;
 use App\Http\Response;
 use App\Http\Router;
 use App\Security\ServiceAuthenticator;
+use App\Security\SignedRequestVerifier;
+use App\Storage\ResourceTransfer;
 use App\Storage\Database;
 use App\Storage\ResourceStore;
 use InvalidArgumentException;
@@ -268,8 +270,57 @@ final class Application
             }
         });
 
+        $this->router->post('/resources/{id}/delivery-authority', function (Request $request, array $params): Response {
+            $creator = $this->authenticatedService($request);
+            if ($creator === null) {
+                return $this->serviceAuthFailure();
+            }
+            $data = $request->parsedBody();
+            $authority = $data['authorizing_service'] ?? null;
+            $allowed = $data['allowed'] ?? null;
+            if (!is_string($authority) || !is_bool($allowed)) {
+                return Response::json(['error' => 'Invalid delivery grant.'], 400);
+            }
+            try {
+                if (!$this->store()->setDeliveryGrant((string) ($params['id'] ?? ''), $creator, $authority, $allowed)) {
+                    return Response::json(['error' => 'Resource not found.'], 404);
+                }
+                return Response::json(['allowed' => $allowed]);
+            } catch (InvalidArgumentException $exception) {
+                return Response::json(['error' => $exception->getMessage()], 400);
+            }
+        });
+
+        $this->router->post('/storage/resource-transfer', function (Request $request): Response {
+            if (!$this->signedConductor($request)) {
+                return $this->serviceAuthFailure();
+            }
+            $data = $request->parsedBody();
+            $method = $data['method'] ?? null;
+            $range = $data['range'] ?? null;
+            $id = $data['resource_id'] ?? null;
+            if (!in_array($method, ['GET', 'HEAD'], true) || !is_string($range)
+                || strlen($range) > 80 || !is_string($id)
+                || !is_string($data['member_id'] ?? null) || !ctype_digit($data['member_id'])
+                || !is_string($data['object_id'] ?? null) || $data['object_id'] === ''
+                || !is_string($data['authorizing_service'] ?? null) || $data['authorizing_service'] === ''
+                || !is_string($data['relationship_id'] ?? null)
+                || !str_starts_with($data['relationship_id'], 'relationship:delivery:' . $data['authorizing_service'] . ':')) {
+                return Response::json(['error' => 'Invalid Resource transfer.'], 400);
+            }
+            try {
+                $resource = $this->store()->openContent($id, $data['authorizing_service']);
+                return $resource === null
+                    ? Response::json(['error' => 'Resource not found.'], 404)
+                    : ResourceTransfer::response($resource, $method, $range);
+            } catch (Throwable) {
+                return Response::json(['error' => 'Resource unavailable.'], 503);
+            }
+        });
+
         $this->router->post('/storage/call', function (Request $request): Response {
-            if ($this->authenticatedService($request) === null) {
+            $signed = $this->signedConductor($request);
+            if (!$signed && $this->authenticatedService($request) === null) {
                 return $this->datasetError('storage.service_auth_failed', 'auth', 'Storage service authentication failed.', 401);
             }
 
@@ -286,7 +337,7 @@ final class Application
                 return Response::json($this->dataset([$metadata]));
             }
 
-            if ($operation === 'storage.resource.delete') {
+            if (!$signed && $operation === 'storage.resource.delete') {
                 if (!$this->store()->delete($resourceId)) {
                     return $this->datasetError('storage.resource_not_found', 'not_found', 'Resource not found.', 404);
                 }
@@ -317,6 +368,19 @@ final class Application
             error_log('[storage] write failed: ' . $throwable->getMessage());
             return Response::json(['error' => 'Unable to store Resource.'], 500);
         }
+    }
+
+    private function signedConductor(Request $request): bool
+    {
+        if ($request->header('x-elonn-service') !== 'conductor.elonn') {
+            return false;
+        }
+        $headers = [];
+        foreach (['x-elonn-key-id', 'x-elonn-timestamp', 'x-elonn-body-sha256', 'x-elonn-signature'] as $name) {
+            $headers[$name] = $request->header($name);
+        }
+        return (new SignedRequestVerifier((string) ($this->config['conductor_keys_url'] ?? '')))
+            ->verify($headers, $request->method(), $request->path(), $request->body());
     }
 
     private function authenticatedService(Request $request): ?string

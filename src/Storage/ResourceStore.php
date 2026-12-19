@@ -129,6 +129,59 @@ final class ResourceStore
         ];
     }
 
+    /** Opens bytes for the transfer endpoint without reading them into memory. */
+    public function openContent(string $id, string $authority): ?array
+    {
+        $row = $this->row($id);
+        if ($row === null || !$this->canRelease($row, $authority)) {
+            return null;
+        }
+        $file = @fopen($this->absolutePath((string) $row['storage_key']), 'rb');
+        if ($file === false) {
+            throw new RuntimeException('Resource content is unavailable.');
+        }
+        if ((fstat($file)['size'] ?? -1) !== (int) $row['byte_length']) {
+            fclose($file);
+            throw new RuntimeException('Resource length differs from its metadata.');
+        }
+        return ['file' => $file, 'metadata' => $this->canonical($row)];
+    }
+
+    private function canRelease(array $row, string $authority): bool
+    {
+        if ($row['created_by_service'] === $authority) {
+            return true;
+        }
+        $statement = $this->pdo->prepare(
+            'SELECT 1 FROM storage_resource_delivery_grants WHERE resource_id = ? AND authorizing_service = ?'
+        );
+        $statement->execute([$row['id'], $authority]);
+        return $statement->fetchColumn() !== false;
+    }
+
+    public function setDeliveryGrant(string $id, string $creator, string $authority, bool $grant): bool
+    {
+        if (preg_match('/^[a-z0-9][a-z0-9_.-]{0,119}$/D', $authority) !== 1) {
+            throw new InvalidArgumentException('Invalid authorizing Service id.');
+        }
+        $row = $this->row($id);
+        if ($row === null || $row['created_by_service'] !== $creator || $creator === $authority) {
+            return false;
+        }
+        if ($grant) {
+            $statement = $this->pdo->prepare(
+                'INSERT INTO storage_resource_delivery_grants (resource_id, authorizing_service)
+                 VALUES (?, ?) ON DUPLICATE KEY UPDATE authorizing_service = VALUES(authorizing_service)'
+            );
+        } else {
+            $statement = $this->pdo->prepare(
+                'DELETE FROM storage_resource_delivery_grants WHERE resource_id = ? AND authorizing_service = ?'
+            );
+        }
+        $statement->execute([$id, $authority]);
+        return true;
+    }
+
     /** @return array<string, mixed> */
     public function replace(string $id, string $mediaType, string $bytes, string $owner, string $createdByService): array
     {

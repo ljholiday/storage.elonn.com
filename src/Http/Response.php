@@ -14,6 +14,7 @@ final class Response
         private readonly int $status,
         private readonly string $body,
         private readonly array $headers = [],
+        private readonly ?\Closure $write = null,
     ) {
     }
 
@@ -42,6 +43,11 @@ final class Response
         return new self($status, $body, ['Content-Type' => 'text/plain; charset=utf-8']);
     }
 
+    public static function stream(int $status, array $headers, ?\Closure $write): self
+    {
+        return new self($status, '', $headers, $write);
+    }
+
     public function send(): void
     {
         http_response_code($this->status);
@@ -49,7 +55,13 @@ final class Response
             header($name . ': ' . $value);
         }
 
-        echo $this->body;
+        if ($this->write !== null) {
+            while (ob_get_level() > 0 && @ob_end_flush()) {
+            }
+            ($this->write)();
+        } else {
+            echo $this->body;
+        }
     }
 
     public function status(): int

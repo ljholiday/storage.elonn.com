@@ -22,6 +22,9 @@ return [
     'storage' => [
         'resource_path' => storage_path_config('STORAGE_RESOURCE_PATH', BASE_PATH . '/storage/resources'),
     ],
+    'conductor_keys_url' => storage_service_url('CONDUCTOR_SERVICE_KEYS_URL', $environment,
+        'https://conductor.elonn.local/.well-known/elonn-service-keys.json',
+        'https://conductor.elonn.com/.well-known/elonn-service-keys.json'),
     'service_auth' => [
         'paint.elonn' => storage_string_config('ELONN_PAINT_STORAGE_TOKEN'),
         'messages.elonn' => storage_string_config('ELONN_MESSAGES_STORAGE_TOKEN'),

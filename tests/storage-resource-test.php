@@ -28,6 +28,7 @@ final class StorageResourceTest
         $this->testLegacyHashIdIsRejected();
         $this->testReuploadAfterDeleteCreatesNewId();
         $this->testListByOwner();
+        $this->testDeliveryGrants();
         $this->report();
     }
 
@@ -224,6 +225,42 @@ final class StorageResourceTest
             }
 
             $this->fail('listByOwner did not scope correctly to owner and active status.');
+        } finally {
+            $cleanup();
+        }
+    }
+
+    private function testDeliveryGrants(): void
+    {
+        echo "Testing scoped release grants... ";
+        [$store, $cleanup] = $this->store();
+        if ($store === null) {
+            $this->skip('Storage database is not configured for integration tests.');
+            return;
+        }
+
+        try {
+            $resource = $store->create('text/plain', 'verified bytes', 'member:fixture', 'gallery.test');
+            $id = $resource['id'];
+            $creatorStream = $store->openContent($id, 'gallery.test');
+            $creatorCanRead = $creatorStream !== null && stream_get_contents($creatorStream['file']) === 'verified bytes';
+            if ($creatorStream !== null) {
+                fclose($creatorStream['file']);
+            }
+            $denied = $store->openContent($id, 'sharing.test') === null;
+            $foreignGrant = $store->setDeliveryGrant($id, 'foreign.test', 'sharing.test', true);
+            $granted = $store->setDeliveryGrant($id, 'gallery.test', 'sharing.test', true);
+            $grantedStream = $store->openContent($id, 'sharing.test');
+            if ($grantedStream !== null) {
+                fclose($grantedStream['file']);
+            }
+            $revoked = $store->setDeliveryGrant($id, 'gallery.test', 'sharing.test', false);
+            if ($creatorCanRead && $denied && !$foreignGrant && $granted && $grantedStream !== null
+                && $revoked && $store->openContent($id, 'sharing.test') === null) {
+                $this->pass('Only the creator can grant release and revocation takes effect on the next retrieval.');
+            } else {
+                $this->fail('Custody grant boundaries were not preserved.');
+            }
         } finally {
             $cleanup();
         }

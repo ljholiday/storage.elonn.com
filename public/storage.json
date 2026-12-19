@@ -1,0 +1,62 @@
+{
+  "service": {
+    "id": "storage.elonn",
+    "name": "Storage",
+    "domain": "resources",
+    "purpose": "Store Resource contents and associated integrity metadata."
+  },
+  "contract": {
+    "revision": 1,
+    "published": "2026-12-19T00:00:00Z"
+  },
+  "invocation": {
+    "base_url": "https://storage.elonn.com"
+  },
+  "authentication": {
+    "required": true,
+    "scheme": "elonn-signed-request"
+  },
+  "endpoints": [
+    {
+      "id": "storage.call",
+      "method": "POST",
+      "path": "/storage/call",
+      "request": {
+        "structure": "Call"
+      },
+      "response": {
+        "structure": "Dataset"
+      },
+      "authorization": [
+        "conductor.elonn"
+      ],
+      "operations": [
+        {
+          "id": "storage.resource.metadata",
+          "purpose": "Read metadata for a Resource.",
+          "model_selectable": false,
+          "side_effects": false,
+          "arguments": {
+            "resource_id": {
+              "type": "string",
+              "source": "context",
+              "context_key": "object_id",
+              "required": true
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "resource_delivery": {
+    "transfer_path": "/storage/resource-transfer"
+  },
+  "structures": {
+    "canonical": [
+      "Call",
+      "Dataset",
+      "Resource"
+    ]
+  },
+  "errors": []
+}
