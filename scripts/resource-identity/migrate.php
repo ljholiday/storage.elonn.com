@@ -33,6 +33,9 @@ if ($mode === 'rehearse') {
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         ]);
+        if ($scope === 'production') {
+            $databases[$service]->exec("SET SESSION time_zone = '+00:00'");
+        }
     }
 } else {
     $suffix = $scope === 'production' ? 'com' : 'local';
