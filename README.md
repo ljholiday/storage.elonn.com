@@ -4,6 +4,8 @@ Storage is the Resource byte service for Elonn. It owns stored Resource bytes, R
 
 Storage does not own Paint documents, Social photos, Maps tiles, World Objects, avatars, previews, or attachments. Those services own their domain objects and may reference Resources.
 
+Every independently created Resource receives an independent `resource:<32 hex>` identifier, even when its bytes match another Resource. SHA-256 is byte integrity metadata and never determines Resource identity. Replacing or reuploading content creates a new Resource. Storage never returns internal filesystem paths.
+
 ## Local Setup
 
 1. Create database `elonn_storage`.
