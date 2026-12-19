@@ -8,9 +8,15 @@ use App\State\ResourceIdentityMigration;
 use App\Storage\ResourceIdentity;
 
 require __DIR__ . '/bootstrap.php';
-require CHECKOUTS . '/paint.elonn.local/src/Paint/SourceDocument.php';
-require CHECKOUTS . '/paint.elonn.local/src/Paint/PreviewImage.php';
-require CHECKOUTS . '/world.elonn.local/src/State/ResourceIdentityMigration.php';
+$mode = $argv[1] ?? '';
+if (!in_array($mode, ['', '--production-read-only', '--production-manifest'], true)) {
+    throw new InvalidArgumentException('Unknown Resource migration planning mode.');
+}
+$production = $mode !== '';
+$suffix = $production ? 'com' : 'local';
+require CHECKOUTS . "/paint.elonn.$suffix/src/Paint/SourceDocument.php";
+require CHECKOUTS . "/paint.elonn.$suffix/src/Paint/PreviewImage.php";
+require CHECKOUTS . "/world.elonn.$suffix/src/State/ResourceIdentityMigration.php";
 
 function legacyStorage(?string $id): bool {
     return $id !== null && preg_match('/^storage\.elonn:sha256:[0-9a-f]{64}$/D', $id) === 1;
@@ -30,8 +36,6 @@ function verifyBytes(string $bytes, array $resource): void {
 function encode(mixed $data): string {
     return json_encode($data, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 }
-$production = ($argv[1] ?? '') === '--production-read-only';
-$suffix = $production ? 'com' : 'local';
 $prefix = $production ? 'ljholida_elonn_' : 'elonn_';
 $config = config('storage', $suffix);
 $root = $config['storage']['resource_path'];
@@ -291,7 +295,7 @@ foreach (['world_member_state', 'world_member_threads'] as $table) {
         $addChange('world', $table, $before, $after);
     }
 }
-if ($production) {
+if ($mode === '--production-read-only') {
     $tables = array_count_values(array_column($plan['changes'], 'table'));
     $kinds = array_count_values(array_column($plan['splits'], 'reason'));
     echo encode([

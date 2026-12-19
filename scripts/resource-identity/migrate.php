@@ -2,18 +2,21 @@
 
 declare(strict_types=1);
 
-/** Exercise the reviewed development plan on the restored databases and files. */
+/** Rehearse or apply a reviewed Resource identity manifest. */
 require __DIR__ . '/bootstrap.php';
 
 $mode = $argv[1] ?? '';
 $planPath = $argv[2] ?? '';
-if (!in_array($mode, ['rehearse', 'apply-development', 'rollback-development', 'verify-development'], true)
+if (!in_array($mode, ['rehearse', 'apply-development', 'rollback-development', 'verify-development',
+    'apply-production', 'rollback-production', 'verify-production'], true)
     || !is_file($planPath) || (fileperms($planPath) & 0077) !== 0) {
     throw new RuntimeException('Use a private manifest with a supported migration mode.');
 }
 $plan = json_decode(file_get_contents($planPath), true, 512, JSON_THROW_ON_ERROR);
-if ($plan['scope'] !== 'development' || $plan['exceptions'] !== []) {
-    throw new RuntimeException('The development manifest has unresolved exceptions.');
+$scope = $plan['scope'];
+if (!in_array($scope, ['development', 'production'], true) || $plan['exceptions'] !== []
+    || ($mode !== 'rehearse' && !str_ends_with($mode, '-' . $scope))) {
+    throw new RuntimeException('Manifest scope differs or the manifest has unresolved exceptions.');
 }
 
 $databases = [];
@@ -32,16 +35,19 @@ if ($mode === 'rehearse') {
         ]);
     }
 } else {
-    $configuration = config('storage');
+    $suffix = $scope === 'production' ? 'com' : 'local';
+    $prefix = $scope === 'production' ? 'ljholida_elonn_' : 'elonn_';
+    $configuration = config('storage', $suffix);
     $resourceRoot = $configuration['storage']['resource_path'];
-    $demoFile = CHECKOUTS . '/demo.elonn.local/storage/narration-audio-ledger.json';
-    $databases['storage'] = developmentDatabase($configuration, false);
+    $demoFile = CHECKOUTS . "/demo.elonn.$suffix/storage/narration-audio-ledger.json";
+    $databases['storage'] = migrationDatabase($configuration, $prefix, false);
     foreach (['api', 'messages', 'world', 'paint'] as $service) {
-        $databases[$service] = developmentDatabase(config($service), false);
+        $databases[$service] = migrationDatabase(config($service, $suffix), $prefix, false);
     }
     foreach (['storage', 'api', 'messages', 'world', 'paint', 'demo'] as $service) {
-        if ($mode !== 'verify-development' && !is_file(CHECKOUTS . "/$service.elonn.local/public/.resource-migration-pause")) {
-            throw new RuntimeException('Pause development web writes before migration.');
+        if (!str_starts_with($mode, 'verify-')
+            && !is_file(CHECKOUTS . "/$service.elonn.$suffix/public/.resource-migration-pause")) {
+            throw new RuntimeException('Pause web writes before migration.');
         }
     }
 }
@@ -59,6 +65,7 @@ $identity = [
     'paint_document_search_index' => ['document_id'],
     'world_member_state' => ['member_id','runtime','hostname'],
     'world_member_threads' => ['thread_id'],
+    'identity_object_references' => ['id'],
 ];
 $tables = [
     'storage_resources' => 'storage',
@@ -67,7 +74,17 @@ $tables = [
     'paint_document_search_index' => 'paint',
     'world_member_state' => 'world',
     'world_member_threads' => 'world',
+    'identity_object_references' => 'api',
 ];
+foreach ($plan['api_archive'] ?? [] as $archive) {
+    if ($archive['messages'] === [] || count($archive['messages']) !== count($archive['current_references'])) {
+        throw new RuntimeException('Legacy API archive requires evidence of current Message access.');
+    }
+    $plan['changes'][] = [
+        'service' => 'api', 'table' => 'identity_object_references',
+        'before' => $archive['original'], 'after' => null,
+    ];
+}
 function column(string $field): string {
     if (!preg_match('/^[a-z][a-z_0-9]*$/D', $field)) throw new RuntimeException('Unexpected SQL identifier');
     return "`$field`";
@@ -143,6 +160,15 @@ function migrate(array $databases, array $plan, string $root, string $demoFile, 
     }
     try {
         foreach ($databases as $pdo) $pdo->beginTransaction();
+        $currentReference = $databases['api']->prepare('SELECT * FROM identity_object_references WHERE id = ? FOR UPDATE');
+        foreach ($plan['api_archive'] ?? [] as $entry) {
+            foreach ($entry['current_references'] as $reference) {
+                $currentReference->execute([$reference['id']]);
+                if ($currentReference->fetch() !== $reference) {
+                    throw new RuntimeException('Current API access evidence changed.');
+                }
+            }
+        }
         $items = $inverse ? array_reverse($plan['changes']) : $plan['changes'];
         foreach ($items as $item) {
             $changes += writeIfChanged($databases[$item['service']], $item, $identity, $tables, $inverse) ? 1 : 0;
@@ -181,6 +207,7 @@ function verify(array $databases, array $plan, string $root, bool $after): array
     if ($countLegacy !== ($after ? 0 : count($plan['legacy']))) throw new RuntimeException('Legacy Storage count differs');
     if ($after) {
         foreach ([
+            ['api', 'identity_object_references', 'address'],
             ['storage', 'storage_resources','replaces_resource_id'],
             ['messages', 'message_thread_messages','address'],
             ['paint', 'paint_documents','source_resource_id'],
@@ -238,10 +265,11 @@ switch ($mode) {
         $result = compact('before','applied','after','rerun','rollback','rolledBack');
         break;
     case 'verify-development':
+    case 'verify-production':
         $result = verify($databases, $plan, $resourceRoot, true);
         break;
     default:
-        $inverse = $mode === 'rollback-development';
+        $inverse = str_starts_with($mode, 'rollback-');
         $result = [
             'changes' => migrate($databases, $plan, $resourceRoot, $demoFile, $identity, $tables, $inverse),
             'verified' => verify($databases, $plan, $resourceRoot, !$inverse),
